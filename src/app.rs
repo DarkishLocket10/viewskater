@@ -57,7 +57,18 @@ use crate::pane::IMAGE_RENDER_FPS;
 use crate::RendererRequest;
 use crate::build_info::BuildInfo;
 
+
 use std::sync::mpsc::{Sender, Receiver};
+
+use std::collections::HashMap;
+
+use exiftool::ExifTool;
+use std::path::Path;
+
+static EXIFTOOL: Lazy<Option<Mutex<ExifTool>>> = Lazy::new(|| {
+    ExifTool::new().ok().map(Mutex::new)
+});
+
 
 #[allow(dead_code)]
 static APP_UPDATE_STATS: Lazy<Mutex<TimingStats>> = Lazy::new(|| {
@@ -103,6 +114,7 @@ pub enum Message {
     ToggleFpsDisplay(bool),
     ToggleSplitOrientation(bool),
     ToggleSyncedZoom(bool),
+    SetRating(u8),
 }
 
 pub struct DataViewer {
@@ -136,6 +148,7 @@ pub struct DataViewer {
     pub is_horizontal_split: bool,
     pub file_receiver: Receiver<String>,
     pub synced_zoom: bool,
+    pub ratings: HashMap<String, u8>, // Ratings for images, stores key-value paris, key is a string, and 8-bit unsigned integer is plenty for a 5 star rating system.
 }
 
 impl DataViewer {
@@ -177,6 +190,7 @@ impl DataViewer {
             is_horizontal_split: false,
             file_receiver,
             synced_zoom: true,
+            ratings: HashMap::new(),
         }
     }
 
@@ -219,6 +233,21 @@ impl DataViewer {
         self.clear_primitive_storage();
     }
 
+    fn update_file_rating(path: &Path, stars: u8) {
+        if let Some(tool) = &*EXIFTOOL {
+            if let Err(e) = tool.lock().unwrap()
+                                .write_tag(path, "XMP:Rating",
+                                            &stars.to_string(),
+                                            &["-overwrite_original"]) {
+                warn!("ExifTool error: {:?}", e);
+            }
+        } else {
+            warn!("ExifTool not available – rating stored only in memory");
+        }
+    }
+
+
+
     fn initialize_dir_path(&mut self, path: &PathBuf, pane_index: usize) {
         debug!("last_opened_pane: {}", self.last_opened_pane);
 
@@ -238,6 +267,7 @@ impl DataViewer {
             }
         }
 
+        
         // Clear any cached slider images to prevent displaying stale images
         for pane in self.panes.iter_mut() {
             pane.slider_image = None;
@@ -277,7 +307,10 @@ impl DataViewer {
             #[cfg(not(target_os = "macos"))]
             return modifiers.control(); // Use Control key on other platforms
         };
+
+
         
+
         match key.as_ref() {
             Key::Named(Named::Tab) => {
                 debug!("Tab pressed");
@@ -299,9 +332,11 @@ impl DataViewer {
 
             Key::Character("1") => {
                 debug!("Key1 pressed");
+
                 if self.pane_layout == PaneLayout::DualPane && self.is_slider_dual {
                     self.panes[0].is_selected = !self.panes[0].is_selected;
                 }
+
 
                 // If shift+alt is pressed, load a file into pane0
                 if modifiers.shift() && modifiers.alt() {
@@ -326,6 +361,7 @@ impl DataViewer {
             }
             Key::Character("2") => {
                 debug!("Key2 pressed");
+
                 if self.pane_layout == PaneLayout::DualPane {
                     if self.is_slider_dual {
                         self.panes[1].is_selected = !self.panes[1].is_selected;
@@ -354,6 +390,16 @@ impl DataViewer {
                     self.toggle_pane_layout(PaneLayout::DualPane);
                 }
             }
+
+            // inside match key.as_ref()
+            Key::Named(Named::F6)  => return vec![Task::done(Message::SetRating(1))],
+            Key::Named(Named::F7)  => return vec![Task::done(Message::SetRating(2))],
+            Key::Named(Named::F8)  => return vec![Task::done(Message::SetRating(3))],
+            Key::Named(Named::F9)  => return vec![Task::done(Message::SetRating(4))],
+            Key::Named(Named::F10) => return vec![Task::done(Message::SetRating(5))],
+
+
+
 
             Key::Character("c") |
             Key::Character("w") => {
@@ -712,6 +758,7 @@ impl DataViewer {
             }
         }
     }
+    
 
     fn update_compression_strategy(&mut self, strategy: CompressionStrategy) {
         if self.compression_strategy != strategy {
@@ -1211,6 +1258,24 @@ impl iced_winit::runtime::Program for DataViewer {
                 self.show_fps = value;
             }
             Message::ToggleSplitOrientation(_bool) => { self.toggle_split_orientation(); },
+
+            Message::SetRating(stars) => {
+                if let Some(pane) = self.panes.get(self.last_opened_pane as usize) {
+                    if let Some(path) = pane.img_cache.image_paths.get(pane.img_cache.current_index) {
+                        let full = path.to_path_buf();
+
+                        // 1. update the in-memory map
+                        self.ratings
+                            .insert(full.to_string_lossy().into_owned(), stars);
+
+                        // 2. update the file rating using exiftool
+                        DataViewer::update_file_rating(&full, stars);
+
+
+                    }
+                }
+            }
+
         }
 
         if self.skate_right {
@@ -1254,6 +1319,9 @@ impl iced_winit::runtime::Program for DataViewer {
             iced_winit::runtime::Task::none()
         }
     }
+
+
+    
 
     fn view(&self) -> Element<Message, WinitTheme, Renderer> {
         let content = ui::build_ui(&self);
@@ -1369,4 +1437,3 @@ impl iced_winit::runtime::Program for DataViewer {
         }
     }
 }
-
